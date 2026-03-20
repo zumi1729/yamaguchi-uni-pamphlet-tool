@@ -1,45 +1,49 @@
-param(
-    # Accept a Google Sheets URL or ID.
+﻿param(
+    # Google Sheets の URL または ID を受け取る。
     [Parameter(Mandatory = $true)]
     [string]$Sheet,
 
-    # Accept the output PowerPoint path.
+    # 出力する PowerPoint のパスを受け取る。
     [Parameter(Mandatory = $true)]
     [string]$OutputPath,
 
-    # Accept a category filter. If omitted, the script uses "doukoukai".
+    # カテゴリ絞り込みを受け取る。省略時は "doukoukai" を使う。
     [string]$Category = '',
 
-    # Use the approved v3 template by default.
-    [string]$TemplatePath = 'C:\Users\winni\festival-pamphlet-tool\pamphlet_template_a4_portrait_6up_v4.pptx'
+    # 呼び出し側が指定しない場合は、このスクリプト基準でテンプレートを解決する。
+    [string]$TemplatePath = ''
 )
 
-# Stop immediately when an error occurs.
+# エラーが起きたら即座に停止する。
 $ErrorActionPreference = 'Stop'
 
+if ([string]::IsNullOrWhiteSpace($TemplatePath)) {
+    $TemplatePath = Join-Path $PSScriptRoot 'templates\pamphlet_template_a4_portrait_6up_v4.pptx'
+}
+
 function Get-JapaneseString([int[]]$Codes) {
-    # Build a Unicode string from code points so this script can stay ASCII-only.
+    # コードポイント配列から Unicode 文字列を組み立てる。
     return [string]::Concat(($Codes | ForEach-Object { [char]$_ }))
 }
 
 function Normalize-Key([string]$Text) {
-    # Convert full-width spaces and collapse whitespace for header matching.
+    # 見出し照合のために全角空白を半角化し、空白を詰める。
     if ($null -eq $Text) { return '' }
     $normalized = $Text.Replace([char]0x3000, ' ')
     return ($normalized -replace '\s+', '').Trim()
 }
 
 function Parse-Date([string]$Text) {
-    # Parse timestamps so duplicate responses can be resolved by newest row.
+    # 重複回答の比較に使うため、タイムスタンプを日時として解釈する。
     if ([string]::IsNullOrWhiteSpace($Text)) { return [datetime]::MinValue }
     try { return [datetime]::Parse($Text) } catch { return [datetime]::MinValue }
 }
 
 function Parse-BoothNumber([string]$Text) {
-    # Treat an empty booth number as 0.
+    # ブース番号が空なら 0 として扱う。
     if ([string]::IsNullOrWhiteSpace($Text)) { return 0 }
 
-    # Collect the first run of decimal digits, including Unicode decimal digits.
+    # Unicode の数字も含め、最初に現れる連続数字を取り出す。
     $match = [regex]::Match($Text, '\p{Nd}+')
     if ($match.Success) {
         $asciiDigits = ''
@@ -49,31 +53,31 @@ function Parse-BoothNumber([string]$Text) {
         return [int]$asciiDigits
     }
 
-    # Fall back to 0 when no numeric token exists.
+    # 数字が見つからない場合は 0 を返す。
     return 0
 }
 
 function Resolve-SheetInfo([string]$SheetArg) {
-    # Start with the raw input and default gid.
+    # 生の入力値と既定 gid から開始する。
     $id = $SheetArg.Trim()
     $gid = '0'
 
-    # Extract the sheet ID when a full URL is provided.
+    # フル URL が渡された場合は sheet ID を抽出する。
     if ($id -match 'spreadsheets/d/([a-zA-Z0-9_-]+)') {
         $id = $matches[1]
     }
 
-    # Extract gid when the URL points to a specific worksheet.
+    # 特定シートを指す URL の場合は gid を抽出する。
     if ($SheetArg -match '[?&]gid=(\d+)') {
         $gid = $matches[1]
     }
 
-    # Reject values that do not look like a Google Sheets ID.
+    # Google Sheets ID に見えない値は拒否する。
     if (-not ($id -match '^[a-zA-Z0-9_-]{20,}$')) {
         throw "Sheet argument is invalid: $SheetArg"
     }
 
-    # Return a structured object for later use.
+    # 後続処理で使いやすい形で返す。
     return [PSCustomObject]@{
         Id = $id
         Gid = $gid
@@ -81,7 +85,7 @@ function Resolve-SheetInfo([string]$SheetArg) {
 }
 
 function Find-Header([hashtable]$HeaderMap, [string[]]$Candidates) {
-    # Return the first matching header from the candidate list.
+    # 候補の中から最初に一致した見出しを返す。
     foreach ($candidate in $Candidates) {
         $key = Normalize-Key $candidate
         if ($HeaderMap.ContainsKey($key)) {
@@ -92,61 +96,61 @@ function Find-Header([hashtable]$HeaderMap, [string[]]$Candidates) {
 }
 
 function Get-CellValue($Row, [string]$HeaderName) {
-    # Return an empty string when the header is missing.
+    # 見出しが無い場合は空文字を返す。
     if ([string]::IsNullOrWhiteSpace($HeaderName)) { return '' }
     return [string]$Row.$HeaderName
 }
 
 function Set-ShapeText($Slide, [string]$ShapeName, [string]$Text) {
-    # Set plain text into a named placeholder shape.
+    # 指定名のプレースホルダ図形にテキストを設定する。
     $shape = $Slide.Shapes.Item($ShapeName)
     $shape.TextFrame.TextRange.Text = $Text
 }
 
 function Clear-ShapeText($Slide, [string]$ShapeName) {
-    # Clear a named placeholder shape.
+    # 指定名のプレースホルダ図形を空にする。
     Set-ShapeText $Slide $ShapeName ''
 }
 
 function Duplicate-Slide($Presentation, $TemplateSlide) {
-    # Duplicate the template slide without using the clipboard.
+    # クリップボードを使わずにテンプレートスライドを複製する。
     $range = $TemplateSlide.Duplicate()
     return $range.Item(1)
 }
 
 function Fill-GroupSlot($Slide, [int]$SlotIndex, $Entry) {
-    # Format the booth number according to the agreed rule.
+    # 取り決めどおりにブース番号を表示用へ整形する。
     $boothText = if ([string]::IsNullOrWhiteSpace($Entry.BoothRaw)) { '0' } else { $Entry.BoothRaw }
 
-    # Keep optional fields empty when the sheet has no value.
+    # 任意項目は値が無ければ空欄のままにする。
     $daysText = if ([string]::IsNullOrWhiteSpace($Entry.Days)) { '' } else { $Entry.Days }
     $snsText = if ([string]::IsNullOrWhiteSpace($Entry.Sns)) { '' } else { $Entry.Sns }
     $prText = if ([string]::IsNullOrWhiteSpace($Entry.Pr)) { '' } else { $Entry.Pr }
 
-    # Fill the agreed placeholders for this card.
+    # このカードの各プレースホルダに値を流し込む。
     Set-ShapeText $Slide "group${SlotIndex}_booth_box" $boothText
     Set-ShapeText $Slide "group${SlotIndex}_name" $Entry.Name
     Set-ShapeText $Slide "group${SlotIndex}_days" $daysText
     Set-ShapeText $Slide "group${SlotIndex}_pr" $prText
     Set-ShapeText $Slide "group${SlotIndex}_sns" $snsText
 
-    # Keep the image placeholder visible because images are manual for now.
+    # 画像は手作業前提なのでプレースホルダは残す。
     Set-ShapeText $Slide "group${SlotIndex}_image" 'IMAGE'
 }
 
 function Clear-GroupSlot($Slide, [int]$SlotIndex) {
-    # Clear unused text placeholders in the empty card.
+    # 未使用カードのテキスト欄を空にする。
     Clear-ShapeText $Slide "group${SlotIndex}_booth_box"
     Clear-ShapeText $Slide "group${SlotIndex}_name"
     Clear-ShapeText $Slide "group${SlotIndex}_days"
     Clear-ShapeText $Slide "group${SlotIndex}_pr"
     Clear-ShapeText $Slide "group${SlotIndex}_sns"
 
-    # Leave the image placeholder visible in empty cards as well.
+    # 空カードでも画像プレースホルダは残す。
     Set-ShapeText $Slide "group${SlotIndex}_image" 'IMAGE'
 }
 
-# Define Japanese strings without relying on file encoding.
+# ファイルの文字コードに依存しないよう、日本語文字列をコードポイントで定義する。
 $defaultCategory = Get-JapaneseString @(21516,22909,20250)
 $headerTimestamp = Get-JapaneseString @(12479,12452,12512,12473,12479,12531,12503,12503)
 $headerBooth = Get-JapaneseString @(12502,12540,12473,30058)
@@ -158,7 +162,7 @@ $headerPr = 'PR' + (Get-JapaneseString @(25991))
 $jpComma = Get-JapaneseString @(12289)
 $jpMiddleDot = Get-JapaneseString @(12539)
 
-# Map stable ASCII aliases to the actual Japanese category labels.
+# 安定した ASCII エイリアスを実際の日本語カテゴリ名へ変換する。
 $cultureCategory = Get-JapaneseString @(25991,21270,20250)
 $sportsCategory = Get-JapaneseString @(20307,32946,20250)
 $categoryKey = ''
@@ -174,42 +178,42 @@ switch ($categoryKey) {
     default { }
 }
 
-# Resolve the sheet ID and gid from the user input.
+# ユーザー入力から sheet ID と gid を解決する。
 $sheetInfo = Resolve-SheetInfo $Sheet
 
-# Build a temporary CSV path in the local temp directory.
+# 一時 CSV の保存先をテンポラリ配下に作る。
 $tempCsv = Join-Path $env:TEMP ("festival_form_{0}_{1}.csv" -f $sheetInfo.Id, $sheetInfo.Gid)
 
-# Prepare export URLs for the target worksheet and the default worksheet.
+# 対象 worksheet 用と既定 worksheet 用の export URL を組み立てる。
 $urlWithGid = "https://docs.google.com/spreadsheets/d/$($sheetInfo.Id)/export?format=csv&gid=$($sheetInfo.Gid)"
 $urlDefault = "https://docs.google.com/spreadsheets/d/$($sheetInfo.Id)/export?format=csv"
 
 try {
-    # Try exporting the specific worksheet first.
+    # まず gid 指定付きで対象 worksheet の export を試す。
     Invoke-WebRequest -UseBasicParsing -Uri $urlWithGid -OutFile $tempCsv
 } catch {
-    # Fall back to the default worksheet export when gid export fails.
+    # gid 指定 export が失敗したら既定 worksheet へフォールバックする。
     Invoke-WebRequest -UseBasicParsing -Uri $urlDefault -OutFile $tempCsv
 }
 
-# Load the CSV as UTF-8 because Google exports in UTF-8.
+# Google の CSV export は UTF-8 なので UTF-8 として読み込む。
 $rows = Import-Csv -LiteralPath $tempCsv -Encoding UTF8
 
-# Abort if the export returned no data rows.
+# データ行が 1 件も無ければ中断する。
 if (-not $rows -or $rows.Count -eq 0) {
     throw 'The spreadsheet export returned no rows.'
 }
 
-# Collect headers from the first imported row.
+# 先頭行から見出し一覧を取得する。
 $headers = @($rows[0].PSObject.Properties.Name)
 
-# Build a normalized header map for flexible matching.
+# 柔軟に照合できるよう正規化済みの見出しマップを作る。
 $headerMap = @{}
 foreach ($header in $headers) {
     $headerMap[(Normalize-Key $header)] = $header
 }
 
-# Match the expected columns and keep positional fallbacks for form sheets.
+# 想定列を見つけ、必要ならフォーム回答シート想定の列位置へフォールバックする。
 $hTimestamp = Find-Header $headerMap @($headerTimestamp)
 $hBooth = Find-Header $headerMap @($headerBooth)
 $hName = Find-Header $headerMap @($headerName)
@@ -226,11 +230,11 @@ if ([string]::IsNullOrWhiteSpace($hDays) -and $headers.Count -ge 5) { $hDays = $
 if ([string]::IsNullOrWhiteSpace($hSns) -and $headers.Count -ge 9) { $hSns = $headers[8] }
 if ([string]::IsNullOrWhiteSpace($hPr) -and $headers.Count -ge 10) { $hPr = $headers[9] }
 
-# Stop early when the core columns are missing.
+# 必須列が無ければ早めに停止する。
 if ([string]::IsNullOrWhiteSpace($hName)) { throw 'Could not find the group name column.' }
 if ([string]::IsNullOrWhiteSpace($hCategory)) { throw 'Could not find the category column.' }
 
-# Project the sheet rows into the fields required by the template.
+# シート行をテンプレート投入用のデータへ整形する。
 $data = foreach ($row in $rows) {
     $name = (Get-CellValue $row $hName).Trim()
     if ([string]::IsNullOrWhiteSpace($name)) { continue }
@@ -257,48 +261,48 @@ $data = foreach ($row in $rows) {
     }
 }
 
-# Abort when the selected category has no usable rows.
+# 指定カテゴリに使える行が無ければ中断する。
 if (-not $data -or $data.Count -eq 0) {
     throw "No rows were found for category '$Category'."
 }
 
-# Keep only the newest response for each group name.
+# 団体名ごとに最新回答だけを残す。
 $entries = $data |
     Group-Object -Property Name |
     ForEach-Object {
         $_.Group | Sort-Object -Property Timestamp -Descending | Select-Object -First 1
     }
 
-# Sort exactly as requested: booth number first, then timestamp and name.
+# 指示どおり、ブース番号優先で並べ、その後に時刻と名称で整列する。
 $entries = $entries | Sort-Object -Property BoothNo, Timestamp, Name
 
-# Copy the template so the original remains untouched.
+# 元テンプレートを汚さないよう、出力先へコピーしてから編集する。
 Copy-Item -LiteralPath $TemplatePath -Destination $OutputPath -Force
 
-# Initialize COM variables for cleanup.
+# cleanup 用に COM 変数を初期化する。
 $powerPoint = $null
 $presentation = $null
 
 try {
-    # Launch PowerPoint via COM.
+    # COM 経由で PowerPoint を起動する。
     $powerPoint = New-Object -ComObject PowerPoint.Application
     $powerPoint.Visible = -1
 
-    # Open the copied output file for editing.
+    # コピーした出力ファイルを編集用に開く。
     $presentation = $powerPoint.Presentations.Open($OutputPath, $false, $false, $false)
 
-    # Use slide 1 as the template that will be duplicated.
+    # 1 枚目を複製元テンプレートとして使う。
     $templateSlide = $presentation.Slides.Item(1)
 
-    # Compute the number of slides needed at 6 groups per slide.
+    # 1 スライド 6 団体として必要スライド数を計算する。
     $pageCount = [math]::Ceiling($entries.Count / 6.0)
 
-    # Duplicate the template for every extra page that is needed.
+    # 必要な追加ページ分だけテンプレートを複製する。
     for ($pageIndex = 2; $pageIndex -le $pageCount; $pageIndex++) {
         Duplicate-Slide $presentation $templateSlide | Out-Null
     }
 
-    # Fill each slide, six groups at a time.
+    # 各スライドへ 6 団体ずつ流し込む。
     for ($pageIndex = 0; $pageIndex -lt $pageCount; $pageIndex++) {
         $slide = $presentation.Slides.Item($pageIndex + 1)
 
@@ -313,15 +317,15 @@ try {
         }
     }
 
-    # Save the completed presentation.
+    # 完成したプレゼンテーションを保存する。
     $presentation.Save()
 } finally {
-    # Always close COM objects to avoid leaving PowerPoint running.
+    # PowerPoint が残らないよう COM オブジェクトは必ず閉じる。
     if ($presentation -ne $null) { try { $presentation.Close() } catch {} }
     if ($powerPoint -ne $null) { try { $powerPoint.Quit() } catch {} }
 }
 
-# Print a small execution summary.
+# 実行結果の要約を出力する。
 "Done: $OutputPath"
 "Category: $Category"
 "Count: $($entries.Count)"

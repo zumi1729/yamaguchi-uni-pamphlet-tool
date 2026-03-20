@@ -1,3 +1,9 @@
 output/
 __pycache__/
 *.pyc
+server.stdout.log
+server.stderr.log
+build/
+dist/
+*.spec
+pamphlet-web.exe

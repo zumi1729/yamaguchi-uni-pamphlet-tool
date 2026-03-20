@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 from datetime import datetime
@@ -11,7 +10,13 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 
-BASE_DIR = Path(__file__).resolve().parent
+def get_base_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
+BASE_DIR = get_base_dir()
 WEB_DIR = BASE_DIR / "web"
 OUTPUT_DIR = BASE_DIR / "output"
 SCRIPT_PATH = BASE_DIR / "generate_ppt_from_sheet.ps1"
