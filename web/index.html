@@ -3,21 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>学祭パンフ生成</title>
+  <title>山大パンフレット生成</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <main class="shell">
     <section class="panel hero">
       <p class="eyebrow">Local Generator</p>
-      <h1>学祭パンフ PowerPoint 生成</h1>
-      <p class="lede">Google Sheets の回答シートから、テンプレート済みの PowerPoint をローカルで生成します。</p>
+      <h1>山大パンフレット PowerPoint 生成</h1>
+      <p class="lede">Google Sheets の回答データから、テンプレートを選んで PowerPoint をローカル生成します。</p>
     </section>
 
     <section class="panel form-panel">
       <form id="generator-form" class="form">
         <label class="field">
-          <span>シートURL / シートID</span>
+          <span>シート URL / シート ID</span>
           <input id="sheet" name="sheet" type="text" placeholder="https://docs.google.com/spreadsheets/d/..." required>
         </label>
 
@@ -32,13 +32,20 @@
           </label>
 
           <label class="field">
+            <span>テンプレート</span>
+            <select id="template" name="template" disabled>
+              <option value="">読み込み中...</option>
+            </select>
+          </label>
+
+          <label class="field">
             <span>出力ファイル名</span>
             <input id="output_name" name="output_name" type="text" placeholder="pamphlet_sameikai.pptx">
           </label>
         </div>
 
         <div class="actions">
-          <button id="submit-button" type="submit">生成する</button>
+          <button id="submit-button" type="submit" disabled>生成する</button>
         </div>
       </form>
     </section>
@@ -46,7 +53,7 @@
     <section class="panel status-panel">
       <h2>状態</h2>
       <p id="status-text" class="status idle">待機中</p>
-      <pre id="result-box" class="result-box">ここに結果が表示されます。</pre>
+      <pre id="result-box" class="result-box">ここに実行結果が表示されます。</pre>
     </section>
   </main>
 

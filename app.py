@@ -19,6 +19,7 @@ def get_base_dir() -> Path:
 BASE_DIR = get_base_dir()
 WEB_DIR = BASE_DIR / "web"
 OUTPUT_DIR = BASE_DIR / "output"
+TEMPLATES_DIR = BASE_DIR / "templates"
 SCRIPT_PATH = BASE_DIR / "generate_ppt_from_sheet.ps1"
 HOST = "127.0.0.1"
 PORT = 8765
@@ -36,9 +37,41 @@ def make_output_path(raw_name: str) -> Path:
     return OUTPUT_DIR / safe_name
 
 
-def run_generation(sheet: str, category: str, output_name: str) -> dict:
+def list_templates() -> list[dict[str, str]]:
+    if not TEMPLATES_DIR.exists():
+        return []
+
+    return [
+        {
+            "id": path.name,
+            "name": path.stem.replace("_", " "),
+        }
+        for path in sorted(TEMPLATES_DIR.glob("*.pptx"))
+    ]
+
+
+def resolve_template_path(template_id: str) -> Path:
+    template_name = Path(template_id).name
+    if not template_name or template_name != template_id:
+        raise ValueError("テンプレートの指定が不正です。")
+
+    template_root = TEMPLATES_DIR.resolve()
+    template_path = (template_root / template_name).resolve()
+    try:
+        template_path.relative_to(template_root)
+    except ValueError as exc:
+        raise ValueError("テンプレートの指定が不正です。") from exc
+
+    if not template_path.exists() or template_path.suffix.lower() != ".pptx":
+        raise FileNotFoundError("選択されたテンプレートが見つかりません。")
+
+    return template_path
+
+
+def run_generation(sheet: str, category: str, output_name: str, template_id: str) -> dict:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     output_path = make_output_path(output_name)
+    template_path = resolve_template_path(template_id)
 
     command = [
         "powershell",
@@ -52,6 +85,8 @@ def run_generation(sheet: str, category: str, output_name: str) -> dict:
         str(output_path),
         "-Category",
         category,
+        "-TemplatePath",
+        str(template_path),
     ]
 
     completed = subprocess.run(
@@ -79,6 +114,13 @@ class AppHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(WEB_DIR), **kwargs)
 
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        if parsed.path == "/api/templates":
+            self.respond_json({"templates": list_templates()})
+            return
+        super().do_GET()
+
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path != "/api/generate":
@@ -93,16 +135,21 @@ class AppHandler(SimpleHTTPRequestHandler):
             sheet = str(payload.get("sheet", "")).strip()
             category = str(payload.get("category", "")).strip()
             output_name = str(payload.get("output_name", "")).strip()
+            template_id = str(payload.get("template", "")).strip()
 
             if not sheet:
-                self.respond_json({"error": "シートURLかシートIDを入力してください。"}, HTTPStatus.BAD_REQUEST)
+                self.respond_json({"error": "シート URL またはシート ID を入力してください。"}, HTTPStatus.BAD_REQUEST)
                 return
 
             if not category:
-                self.respond_json({"error": "カテゴリを入力してください。"}, HTTPStatus.BAD_REQUEST)
+                self.respond_json({"error": "カテゴリを選択してください。"}, HTTPStatus.BAD_REQUEST)
                 return
 
-            result = run_generation(sheet, category, output_name)
+            if not template_id:
+                self.respond_json({"error": "テンプレートを選択してください。"}, HTTPStatus.BAD_REQUEST)
+                return
+
+            result = run_generation(sheet, category, output_name, template_id)
             self.respond_json(
                 {
                     "ok": True,
@@ -112,7 +159,7 @@ class AppHandler(SimpleHTTPRequestHandler):
                 }
             )
         except json.JSONDecodeError:
-            self.respond_json({"error": "リクエスト形式が不正です。"}, HTTPStatus.BAD_REQUEST)
+            self.respond_json({"error": "リクエスト本文の JSON が不正です。"}, HTTPStatus.BAD_REQUEST)
         except Exception as exc:  # noqa: BLE001
             self.respond_json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
